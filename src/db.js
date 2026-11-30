@@ -3,14 +3,14 @@ const path = require("node:path");
 const fs = require("node:fs");
 const crypto = require("node:crypto");
 
-const DATA_DIR = path.join(__dirname, "..", "data");
+// На Amvera постоянное хранилище монтируется в /data; локально — папка data/.
+// Если /data существует или задана переменная DATA_DIR — используем её.
+const DATA_DIR = process.env.DATA_DIR || (fs.existsSync("/data") ? "/data" : path.join(__dirname, "..", "data"));
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 
 const db = new DatabaseSync(path.join(DATA_DIR, "katuntrek.db"));
 
 db.exec(`
-  PRAGMA journal_mode = WAL;
-
   CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT NOT NULL UNIQUE,
