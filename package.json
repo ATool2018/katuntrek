@@ -1,0 +1,17 @@
+{
+  "name": "katuntrek",
+  "version": "1.0.0",
+  "description": "Сайт прогулок на аэролодке Alligator с админкой",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "NODE_ENV=production node src/server.js",
+    "dev": "node --watch src/server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "express-session": "^1.18.1"
+  }
+}

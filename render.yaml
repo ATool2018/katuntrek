@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: katuntrek
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: PORT
+        value: 10000
+    disk:
+      name: katuntrek-data
+      mountPath: /opt/render/project/src/data
+      sizeGB: 1
