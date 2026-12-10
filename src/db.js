@@ -103,15 +103,33 @@ function seedContent() {
     "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
   );
 
-  if (!get.get("tours")) {
-    set.run(
-      "tours",
-      JSON.stringify([
-        { id: "standard", title: "Стандарт", duration: "60 минут", price: "2 500 ₽", seats: "до 4 человек", desc: "Классическая прогулка по Катуни — основные виды и брызги." },
-        { id: "prime", title: "Прайм", duration: "90 минут", price: "4 500 ₽", seats: "до 4 человек", desc: "Больше маршрут, дальше вверх по реке, лучше виды." },
-        { id: "fishing", title: "Рыбалка", duration: "120 минут", price: "6 500 ₽", seats: "до 3 человек", desc: "Прогулка с рыбалкой в тихих местах Катуни." }
-      ])
-    );
+  // Стартовый набор тарифов. Если тарифы ещё не созданы — задаём список;
+  // если созданы (в т.ч. старый набор) — не перетираем, но добавляем
+  // отсутствующие услуги (например, Трансфер), чтобы они появились на сайте.
+  const DEFAULT_TOURS = [
+    { id: "express", title: "Экспресс", duration: "30 минут", price: "2 500 ₽", seats: "до 4 человек", desc: "Размяться и почувствовать скорость: быстрый выезд вдоль берега." },
+    { id: "standard", title: "Стандарт", duration: "60 минут", price: "4 500 ₽", seats: "до 6 человек", desc: "Закатный рейс или прогулка по воде с остановками — самый популярный формат." },
+    { id: "prime", title: "Прайм", duration: "90 минут", price: "6 500 ₽", seats: "до 6 человек", desc: "Выход к островам с высадкой и пикником — полноценное приключение." },
+    { id: "transfer", title: "Трансфер", duration: "по маршруту", price: "от 1 500 ₽", seats: "до 4 человек", desc: "Встреча и доставка до точки старта на аэролодке — разместим по вашему маршруту." }
+  ];
+  const existingTours = get.get("tours");
+  if (!existingTours) {
+    set.run("tours", JSON.stringify(DEFAULT_TOURS));
+  } else {
+    try {
+      const current = JSON.parse(existingTours.value);
+      if (Array.isArray(current)) {
+        const ids = current.map((t) => t.id);
+        DEFAULT_TOURS.forEach((t) => {
+          if (ids.indexOf(t.id) === -1) current.push(t);
+        });
+        // Обновляем, только если добавили что-то новое.
+        if (current.length > ids.length) set.run("tours", JSON.stringify(current));
+      }
+    } catch {
+      // Повреждённое значение — перезаписываем стартовым набором.
+      set.run("tours", JSON.stringify(DEFAULT_TOURS));
+    }
   }
   if (!get.get("contacts")) {
     set.run(

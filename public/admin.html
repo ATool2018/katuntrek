@@ -133,6 +133,20 @@
   }
   .field textarea { min-height: 70px; resize: vertical; }
   .settings-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 1rem; }
+  .tour-edit {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 0.9rem;
+    margin-bottom: 0.9rem;
+    background: rgba(255,255,255,0.02);
+  }
+  .tour-edit-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 0.6rem;
+  }
+  .tour-edit-head .muted { font-weight: 700; }
   .save-hint { color: var(--ok); font-size: 0.9rem; margin-top: 0.6rem; min-height: 1.2em; }
   .empty { text-align: center; color: var(--muted); padding: 2rem 0; }
   @media (max-width: 640px) { table { font-size: 0.82rem; } th, td { padding: 0.45rem 0.5rem; } }
@@ -198,23 +212,25 @@
 
     <section id="tab-settings" class="panel" style="display:none;">
       <div class="card">
-        <h3>Тарифы и контакты</h3>
+        <h3>Тарифы и услуги</h3>
+        <p class="muted small" style="margin-bottom:0.8rem;">Изменения сразу отражаются на сайте. Чтобы удалить тариф, нажмите «Удалить» у его карточки.</p>
+        <div id="toursEditor"></div>
+        <button class="btn ghost small" id="addTourBtn" type="button">+ Добавить тариф</button>
+        <div class="save-hint" id="settingsHint"></div>
+        <button class="btn" id="saveSettingsBtn" type="button">Сохранить тарифы</button>
+      </div>
+      <div class="card" style="margin-top:1rem;">
+        <h3>Контакты</h3>
         <div class="settings-grid">
           <div class="field">
-            <label>Название тарифа 1</label>
-            <input id="set-tour1-title" data-set="tour-1-title">
+            <label>Телефон (отображаемый)</label>
+            <input id="set-phone-display">
           </div>
           <div class="field">
-            <label>Длительность 1</label>
-            <input id="set-tour1-duration" data-set="tour-1-duration">
-          </div>
-          <div class="field">
-            <label>Цена 1 (₽)</label>
-            <input id="set-tour1-price" data-set="tour-1-price">
+            <label>Хеш для tel: ссылки</label>
+            <input id="set-phone-href">
           </div>
         </div>
-        <div class="save-hint" id="settingsHint"></div>
-        <button class="btn" id="saveSettingsBtn" type="button">Сохранить контент</button>
       </div>
     </section>
   </div>
@@ -486,30 +502,95 @@
   });
 
   // ── Контент (settings) ───────────────────────────────────────
-  function loadSettings() {
-    api("/api/admin/settings").then(function (s) {
-      if (isMustChange(s)) { showChangePass(); return; }
-      var tours = (s && s.tours) || [];
-      if (tours[0]) {
-        document.querySelector('[data-set="tour-1-title"]').value = tours[0].title || "";
-        document.querySelector('[data-set="tour-1-duration"]').value = tours[0].duration || "";
-        document.querySelector('[data-set="tour-1-price"]').value = tours[0].price || "";
-      }
+  // ── Контент: тарифы и контакты ───────────────────────────────
+  var toursCache = [];
+  var contactsCache = {};
+
+  // Рендер одного редактируемого тарифа.
+  function tourRowHTML(t, idx) {
+    var features = (t.features && t.features.length) ? t.features.join("\n") : "";
+    return '<div class="tour-edit" data-idx="' + idx + '">' +
+      '<div class="tour-edit-head">' +
+        '<span class="muted">Тариф ' + (idx + 1) + '</span>' +
+        '<button class="btn bad small js-del-tour" type="button">Удалить</button>' +
+      "</div>" +
+      '<div class="settings-grid">' +
+        '<div class="field"><label>Название</label><input class="js-t-title" value="' + esc(t.title || "") + '"></div>' +
+        '<div class="field"><label>Длительность</label><input class="js-t-duration" value="' + esc(t.duration || "") + '"></div>' +
+        '<div class="field"><label>Цена (₽)</label><input class="js-t-price" value="' + esc(t.price || "") + '"></div>' +
+        '<div class="field"><label>Вместимость</label><input class="js-t-seats" value="' + esc(t.seats || "") + '"></div>' +
+        '<div class="field"><label>Описание</label><textarea class="js-t-desc" style="grid-column:1/-1;">' + esc(t.desc || "") + "</textarea></div>" +
+        '<div class="field"><label>Плюсы (каждая с новой строки)</label><textarea class="js-t-features" style="grid-column:1/-1; min-height:60px;">' + esc(features) + "</textarea></div>" +
+      "</div>" +
+    "</div>";
+  }
+
+  function renderToursEditor() {
+    var wrap = document.getElementById("toursEditor");
+    if (!wrap) return;
+    wrap.innerHTML = toursCache.length ? "" : '<div class="empty">Пока нет тарифов</div>';
+    toursCache.forEach(function (t, i) {
+      wrap.insertAdjacentHTML("beforeend", tourRowHTML(t, i));
     });
   }
 
+  function loadSettings() {
+    api("/api/admin/settings").then(function (s) {
+      if (isMustChange(s)) { showChangePass(); return; }
+      toursCache = Array.isArray(s.tours) ? s.tours : [];
+      contactsCache = s.contacts || {};
+      renderToursEditor();
+      document.getElementById("set-phone-display").value = contactsCache.phoneDisplay || "";
+      document.getElementById("set-phone-href").value = contactsCache.phoneHref || "";
+    });
+  }
+
+  // Добавить пустой тариф.
+  document.getElementById("addTourBtn").addEventListener("click", function () {
+    toursCache.push({ id: "tour-" + Date.now(), title: "", duration: "", price: "", seats: "", desc: "", features: [] });
+    renderToursEditor();
+  });
+
+  // Удалить тариф (делегирование).
+  document.getElementById("toursEditor").addEventListener("click", function (e) {
+    if (e.target.classList.contains("js-del-tour")) {
+      var row = e.target.closest(".tour-edit");
+      if (row) {
+        var idx = Number(row.getAttribute("data-idx"));
+        if (idx >= 0 && idx < toursCache.length) toursCache.splice(idx, 1);
+        renderToursEditor();
+      }
+    }
+  });
+
   document.getElementById("saveSettingsBtn").addEventListener("click", function () {
-    api("/api/admin/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        key: "tours",
-        value: [
-          { id: "standard", title: document.querySelector('[data-set="tour-1-title"]').value.trim(), duration: document.querySelector('[data-set="tour-1-duration"]').value.trim(), price: document.querySelector('[data-set="tour-1-price"]').value.trim(), seats: "до 4 человек", desc: "" }
-        ]
-      })
-    }).then(function (d) {
-      document.getElementById("settingsHint").textContent = d.ok ? "Сохранено" : "Ошибка";
+    // Собираем тарифы из DOM.
+    var rows = document.querySelectorAll("#toursEditor .tour-edit");
+    var tours = [];
+    rows.forEach(function (row) {
+      var idx = Number(row.getAttribute("data-idx"));
+      var base = toursCache[idx] || {};
+      var feats = row.querySelector(".js-t-features").value.split("\n").map(function (s) { return s.trim(); }).filter(Boolean);
+      tours.push({
+        id: base.id || ("tour-" + Date.now()),
+        title: row.querySelector(".js-t-title").value.trim(),
+        duration: row.querySelector(".js-t-duration").value.trim(),
+        price: row.querySelector(".js-t-price").value.trim(),
+        seats: row.querySelector(".js-t-seats").value.trim(),
+        desc: row.querySelector(".js-t-desc").value.trim(),
+        features: feats
+      });
+    });
+    // Контакты.
+    var contacts = {
+      phoneDisplay: document.getElementById("set-phone-display").value.trim(),
+      phoneHref: document.getElementById("set-phone-href").value.trim()
+    };
+    Promise.all([
+      api("/api/admin/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: "tours", value: tours }) }),
+      api("/api/admin/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: "contacts", value: contacts }) })
+    ]).then(function (results) {
+      document.getElementById("settingsHint").textContent = results.every(function (d) { return d && d.ok; }) ? "Сохранено" : "Ошибка";
     });
   });
 

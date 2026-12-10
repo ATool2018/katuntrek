@@ -223,7 +223,58 @@
   }
 
   // Подстановка тарифа из карточек в форму.
-  (function () {
+  // ── Тарифы: рендер карточек цен и списка форматов в форме ─────
+  function esc(str) {
+    var div = document.createElement("div");
+    div.textContent = String(str == null ? "" : str);
+    return div.innerHTML;
+  }
+
+  function loadTours() {
+    api("/api/site").then(function (data) {
+      var tours = (data && data.tours) || [];
+      var grid = document.getElementById("priceGrid");
+      var tourSelect = document.getElementById("f-tour");
+      if (grid) {
+        grid.innerHTML = "";
+        tours.forEach(function (t, i) {
+          var card = document.createElement("article");
+          card.className = "price-card reveal" + (i === 1 ? " featured" : "");
+          card.setAttribute("data-tour-id", t.id || "");
+          var features = (t.features && t.features.length) ? t.features : [];
+          var feats = features.map(function (f) { return "<li>" + esc(f) + "</li>"; }).join("");
+          card.innerHTML =
+            '<div class="tour-name">' + esc(t.title) + "</div>" +
+            "<h3>" + esc(t.duration) + "</h3>" +
+            '<p class="desc">' + esc(t.desc) + "</p>" +
+            '<div class="price">' + esc(t.price) + " <small>за человека</small></div>" +
+            '<p class="tour-avail" data-avail="' + esc(t.title + " — " + t.duration) + '"></p>' +
+            (feats ? "<ul>" + feats + "</ul>" : "") +
+            '<a class="btn' + (i === 1 ? "" : " btn-outline") + '" href="#booking" data-tour="' + esc(t.title) + '" data-duration="' + esc(t.duration) + '">Забронировать</a>';
+          grid.appendChild(card);
+        });
+        // Данные для карточек в форме.
+        bindPriceButtons();
+        initReveal();
+        refreshAvailability();
+      }
+      // Селект форматов в форме брони.
+      if (tourSelect) {
+        var current = tourSelect.value;
+        tourSelect.innerHTML = '<option value="">Выберите формат</option>';
+        tours.forEach(function (t) {
+          var val = t.title + " — " + t.duration;
+          var opt = document.createElement("option");
+          opt.value = val;
+          opt.textContent = val;
+          tourSelect.appendChild(opt);
+        });
+        tourSelect.value = current;
+      }
+    });
+  }
+
+  function bindPriceButtons() {
     var buttons = document.querySelectorAll(".price-card a[data-tour]");
     var tourSelect = document.getElementById("f-tour");
     if (!tourSelect) return;
@@ -233,7 +284,15 @@
         tourSelect.value = val;
       });
     });
-  })();
+  }
+
+  // Простая версия reveal: показывать элементы сразу, чтобы карточки не прятались.
+  function initReveal() {
+    var els = document.querySelectorAll(".price-grid .reveal");
+    els.forEach(function (el) {
+      el.classList.add("visible");
+    });
+  }
 
   // Контакты (значения собираются из фрагментов — защита от спама).
   (function () {
@@ -407,4 +466,5 @@
 
   loadReviews();
   loadBusy();
+  loadTours();
 })();
