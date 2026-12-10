@@ -15,6 +15,7 @@ db.exec(`
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
+    must_change_password INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
@@ -44,6 +45,14 @@ db.exec(`
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
   );
+
+  -- Сессии (в БД вместо MemoryStore: переживают перезапуск, не текут по памяти).
+  CREATE TABLE IF NOT EXISTS sessions (
+    sid TEXT PRIMARY KEY,
+    data TEXT NOT NULL,
+    expires INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions (expires);
 `);
 
 function hashPassword(password) {
@@ -60,14 +69,29 @@ function verifyPassword(password, stored) {
 }
 
 // Первый запуск: создать администратора admin / admin123 (сменить при входе).
+// Админу, созданному с паролем по умолчанию, ставим флаг принудительной смены.
 function ensureAdmin() {
   const row = db.prepare("SELECT COUNT(*) AS n FROM users").get();
   if (row.n === 0) {
-    db.prepare("INSERT INTO users (username, password_hash) VALUES (?, ?)").run(
+    db.prepare("INSERT INTO users (username, password_hash, must_change_password) VALUES (?, ?, 1)").run(
       "admin",
       hashPassword("admin123")
     );
-    console.log("Создан администратор по умолчанию: admin / admin123");
+    console.log("Создан администратор по умолчанию: admin / admin123 (требуется смена пароля при входе)");
+  } else {
+    // Миграция существующей БД: добавить колонку, если её не было, и пометить
+    // админа с паролем по умолчанию для смены.
+    const cols = db.prepare("PRAGMA table_info(users)").all().map((c) => c.name);
+    if (!cols.includes("must_change_password")) {
+      db.exec("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0");
+    }
+    const def = db
+      .prepare("SELECT id FROM users WHERE username = 'admin' AND password_hash = ?")
+      .get(hashPassword("admin123"));
+    if (def) {
+      db.prepare("UPDATE users SET must_change_password = 1 WHERE id = ?").run(def.id);
+      console.log("⚠️  Админ использует пароль по умолчанию admin123 — требуется смена при входе");
+    }
   }
 }
 ensureAdmin();
@@ -117,4 +141,52 @@ function seedReviews() {
 }
 seedReviews();
 
-module.exports = { db, hashPassword, verifyPassword };
+// SQLite-хранилище сессий для express-session.
+// Таблица sessions уже создана выше; здесь реализуем методы store.
+class SessionStore extends require("express-session").Store {
+  get(sid, cb) {
+    try {
+      const row = db.prepare("SELECT data, expires FROM sessions WHERE sid = ?").get(sid);
+      if (!row) return cb(null, null);
+      if (row.expires && row.expires < Date.now()) {
+        db.prepare("DELETE FROM sessions WHERE sid = ?").run(sid);
+        return cb(null, null);
+      }
+      cb(null, JSON.parse(row.data));
+    } catch (err) {
+      cb(err);
+    }
+  }
+  set(sid, sess, cb) {
+    const expires = sess && sess.cookie && sess.cookie.expires ? new Date(sess.cookie.expires).getTime() : (Date.now() + 1000 * 60 * 60 * 24);
+    try {
+      db.prepare(
+        "INSERT INTO sessions (sid, data, expires) VALUES (?, ?, ?) ON CONFLICT(sid) DO UPDATE SET data = excluded.data, expires = excluded.expires"
+      ).run(sid, JSON.stringify(sess), expires);
+      cb && cb(null);
+    } catch (err) {
+      cb && cb(err);
+    }
+  }
+  destroy(sid, cb) {
+    try {
+      db.prepare("DELETE FROM sessions WHERE sid = ?").run(sid);
+      cb && cb(null);
+    } catch (err) {
+      cb && cb(err);
+    }
+  }
+  touch(sid, sess, cb) {
+    // Обновляем только время жизни, чтобы сессия не истекала при активности.
+    const expires = sess && sess.cookie && sess.cookie.expires ? new Date(sess.cookie.expires).getTime() : null;
+    if (!expires) { cb && cb(null); return; }
+    try {
+      db.prepare("UPDATE sessions SET expires = ? WHERE sid = ?").run(expires, sid);
+      cb && cb(null);
+    } catch (err) {
+      cb && cb(err);
+    }
+  }
+}
+
+module.exports = { db, hashPassword, verifyPassword, SessionStore };

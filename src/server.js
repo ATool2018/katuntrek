@@ -1,10 +1,68 @@
 const express = require("express");
 const session = require("express-session");
 const path = require("node:path");
-const { db } = require("./db");
+const crypto = require("node:crypto");
+const { db, hashPassword, verifyPassword, SessionStore } = require("./db");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+
+// ── Хелперы безопасности ───────────────────────────────────────
+
+// Простейший in-memory rate limiter: не больше `limit` вызовов с одного IP
+// за окно `windowMs`. Не подходит для нескольких воркеров, но для этого
+// проекта (один процесс Node) достаточно.
+function rateLimit({ windowMs = 60000, max = 20 }) {
+  const hits = new Map();
+  return (req, res, next) => {
+    const key = (req.ip || "unknown") + ":" + req.path;
+    const now = Date.now();
+    const bucket = hits.get(key) || [];
+    const fresh = bucket.filter((t) => now - t < windowMs);
+    if (fresh.length >= max) {
+      res.set("Retry-After", Math.ceil(windowMs / 1000));
+      return res.status(429).json({ ok: false, error: "Слишком много запросов. Подождите минутку и попробуйте снова." });
+    }
+    fresh.push(now);
+    hits.set(key, fresh);
+    next();
+  };
+}
+
+// Санитизация и проверка строк: отбрасываем NUL-байты, ограничиваем длину.
+function cleanString(value, maxLen) {
+  if (typeof value !== "string") return "";
+  return value.replace(/\u0000/g, "").trim().slice(0, maxLen);
+}
+
+// Валидация формата даты YYYY-MM-DD и времени HH:MM.
+function isDate(value) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value));
+}
+function isTime(value) {
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+}
+function isPhone(value) {
+  return /^\+?\d{10,15}$/.test(value.replace(/[\s()-]/g, ""));
+}
+function isPositiveInt(value, max) {
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 1 && n <= (max || 100);
+}
+
+// Security-заголовки: защита от clickjacking, MIME-sniffing, XSS.
+function securityHeaders(req, res, next) {
+  res.set({
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer"
+  });
+  // CSP включаем только при явном флаге: на проде отключить инлайн-скрипты непросто.
+  if (process.env.CSP === "1") {
+    res.set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self'");
+  }
+  next();
+}
 
 // За прокси (Render, NGINX) считать соединение HTTPS — нужно для
 // корректной работы сессий и безопасных куки.
@@ -20,6 +78,7 @@ app.use(express.json({ limit: "200kb" }));
 app.use(express.urlencoded({ extended: true }));
 app.use(
   session({
+    store: new SessionStore(),
     secret: SESSION_SECRET || "katuntrek-dev-secret",
     resave: false,
     saveUninitialized: false,
@@ -31,6 +90,9 @@ app.use(
     }
   })
 );
+
+// Security-заголовки для всех ответов.
+app.use(securityHeaders);
 
 // Статика (публичные файлы фронта).
 app.use(express.static(path.join(__dirname, "..", "public")));
@@ -67,11 +129,22 @@ app.get("/api/slots", (req, res) => {
 });
 
 // Создать бронь.
-app.post("/api/bookings", (req, res) => {
-  const { name, phone, date, time, tour = "", guests = 1, comment = "" } = req.body || {};
-  if (!name || !phone || !date || !time) {
-    return res.status(400).json({ ok: false, error: "Заполните имя, телефон, дату и время" });
-  }
+app.post("/api/bookings", rateLimit({ windowMs: 60000, max: 10 }), (req, res) => {
+  const name = cleanString(req.body && req.body.name, 100);
+  const phone = cleanString(req.body && req.body.phone, 30);
+  const date = cleanString(req.body && req.body.date, 10);
+  const time = cleanString(req.body && req.body.time, 5);
+  const tour = cleanString(req.body && req.body.tour, 100);
+  const comment = cleanString(req.body && req.body.comment, 1000);
+  const guests = isPositiveInt(req.body && req.body.guests, 20)
+    ? Number(req.body.guests)
+    : 1;
+
+  if (!name) return res.status(400).json({ ok: false, error: "Укажите имя" });
+  if (!isPhone(phone)) return res.status(400).json({ ok: false, error: "Укажите корректный телефон" });
+  if (!date || !isDate(date)) return res.status(400).json({ ok: false, error: "Укажите корректную дату" });
+  if (!time || !isTime(time)) return res.status(400).json({ ok: false, error: "Укажите корректное время" });
+
   const slot = date + "|" + time;
   const busy = db
     .prepare("SELECT id FROM bookings WHERE date = ? AND time = ? AND status IN ('new','confirmed')")
@@ -87,14 +160,15 @@ app.post("/api/bookings", (req, res) => {
 });
 
 // Создать отзыв (в статусе pending — на модерацию).
-app.post("/api/reviews", (req, res) => {
-  const { name, route = "", message } = req.body || {};
-  if (!name || !message) {
-    return res.status(400).json({ ok: false, error: "Заполните имя и отзыв" });
-  }
+app.post("/api/reviews", rateLimit({ windowMs: 60000, max: 5 }), (req, res) => {
+  const name = cleanString(req.body && req.body.name, 100);
+  const route = cleanString(req.body && req.body.route, 100);
+  const message = cleanString(req.body && req.body.message, 2000);
+  if (!name) return res.status(400).json({ ok: false, error: "Укажите имя" });
+  if (!message) return res.status(400).json({ ok: false, error: "Напишите отзыв" });
   const info = db
     .prepare("INSERT INTO reviews (name, route, message) VALUES (?,?,?)")
-    .run(name.trim(), route.trim(), message.trim());
+    .run(name, route, message);
   res.json({ ok: true, id: Number(info.lastInsertRowid) });
 });
 
@@ -105,14 +179,34 @@ function requireAuth(req, res, next) {
   return res.status(401).json({ ok: false, error: "Не авторизован" });
 }
 
-app.post("/api/admin/login", (req, res) => {
-  const { username, password } = req.body || {};
-  const user = db.prepare("SELECT * FROM users WHERE username = ?").get(username || "");
-  if (!user || !require("./db").verifyPassword(password || "", user.password_hash)) {
+// Авторизация, требующая уже сменённого пароля (не по умолчанию).
+function requireAuthAndChanged(req, res, next) {
+  if (!(req.session && req.session.admin)) {
+    return res.status(401).json({ ok: false, error: "Не авторизован" });
+  }
+  const user = db.prepare("SELECT must_change_password FROM users WHERE id = ?").get(req.session.admin.id);
+  if (user && user.must_change_password) {
+    return res.status(403).json({ ok: false, error: "Требуется смена пароля", mustChangePassword: true });
+  }
+  next();
+}
+
+app.post("/api/admin/login", rateLimit({ windowMs: 60000, max: 8 }), (req, res) => {
+  const username = cleanString(req.body && req.body.username, 50);
+  const password = String((req.body && req.body.password) || "");
+  if (!username || !password) {
+    return res.status(400).json({ ok: false, error: "Укажите логин и пароль" });
+  }
+  const user = db.prepare("SELECT * FROM users WHERE username = ?").get(username);
+  if (!user || !verifyPassword(password, user.password_hash)) {
     return res.status(401).json({ ok: false, error: "Неверный логин или пароль" });
   }
-  req.session.admin = { id: user.id, username: user.username };
-  res.json({ ok: true });
+  // Защита от фиксации сессии: новый sid при входе.
+  req.session.regenerate((err) => {
+    if (err) return res.status(500).json({ ok: false, error: "Ошибка входа" });
+    req.session.admin = { id: user.id, username: user.username };
+    res.json({ ok: true, mustChangePassword: !!user.must_change_password });
+  });
 });
 
 app.post("/api/admin/logout", (req, res) => {
@@ -123,13 +217,31 @@ app.get("/api/admin/me", requireAuth, (req, res) => {
   res.json({ ok: true, admin: req.session.admin });
 });
 
-// ── Админка: данные ────────────────────────────────────────────
+// Смена пароля (доступно сразу после входа, проверяет текущий пароль).
+app.post("/api/admin/password", requireAuth, rateLimit({ windowMs: 60000, max: 5 }), (req, res) => {
+  const current = String((req.body && req.body.current) || "");
+  const nextPass = String((req.body && req.body.password) || "");
+  if (nextPass.length < 8) {
+    return res.status(400).json({ ok: false, error: "Новый пароль должен быть не короче 8 символов" });
+  }
+  if (!req.session.admin) return res.status(401).json({ ok: false, error: "Не авторизован" });
+  const user = db.prepare("SELECT * FROM users WHERE id = ?").get(req.session.admin.id);
+  if (!user) return res.status(401).json({ ok: false, error: "Пользователь не найден" });
+  if (!verifyPassword(current, user.password_hash)) {
+    return res.status(403).json({ ok: false, error: "Неверный текущий пароль" });
+  }
+  db.prepare("UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?")
+    .run(hashPassword(nextPass), user.id);
+  res.json({ ok: true });
+});
 
-app.get("/api/admin/bookings", requireAuth, (req, res) => {
+// ── Админка: данные (требуется сменённый пароль) ────────────────
+
+app.get("/api/admin/bookings", requireAuthAndChanged, (req, res) => {
   res.json(db.prepare("SELECT * FROM bookings ORDER BY date DESC, time DESC").all());
 });
 
-app.post("/api/admin/bookings/:id/status", requireAuth, (req, res) => {
+app.post("/api/admin/bookings/:id/status", requireAuthAndChanged, (req, res) => {
   const { status } = req.body || {};
   if (!["new", "confirmed", "cancelled", "done"].includes(status)) {
     return res.status(400).json({ ok: false, error: "Неверный статус" });
@@ -138,16 +250,16 @@ app.post("/api/admin/bookings/:id/status", requireAuth, (req, res) => {
   res.json({ ok: true });
 });
 
-app.delete("/api/admin/bookings/:id", requireAuth, (req, res) => {
+app.delete("/api/admin/bookings/:id", requireAuthAndChanged, (req, res) => {
   db.prepare("DELETE FROM bookings WHERE id = ?").run(req.params.id);
   res.json({ ok: true });
 });
 
-app.get("/api/admin/reviews", requireAuth, (req, res) => {
+app.get("/api/admin/reviews", requireAuthAndChanged, (req, res) => {
   res.json(db.prepare("SELECT * FROM reviews ORDER BY created_at DESC").all());
 });
 
-app.post("/api/admin/reviews/:id/status", requireAuth, (req, res) => {
+app.post("/api/admin/reviews/:id/status", requireAuthAndChanged, (req, res) => {
   const { status } = req.body || {};
   if (!["pending", "published", "hidden"].includes(status)) {
     return res.status(400).json({ ok: false, error: "Неверный статус" });
@@ -156,12 +268,12 @@ app.post("/api/admin/reviews/:id/status", requireAuth, (req, res) => {
   res.json({ ok: true });
 });
 
-app.delete("/api/admin/reviews/:id", requireAuth, (req, res) => {
+app.delete("/api/admin/reviews/:id", requireAuthAndChanged, (req, res) => {
   db.prepare("DELETE FROM reviews WHERE id = ?").run(req.params.id);
   res.json({ ok: true });
 });
 
-app.get("/api/admin/settings", requireAuth, (req, res) => {
+app.get("/api/admin/settings", requireAuthAndChanged, (req, res) => {
   const rows = db.prepare("SELECT key, value FROM settings").all();
   const out = {};
   rows.forEach((r) => {
@@ -174,9 +286,11 @@ app.get("/api/admin/settings", requireAuth, (req, res) => {
   res.json(out);
 });
 
-app.post("/api/admin/settings", requireAuth, (req, res) => {
+app.post("/api/admin/settings", requireAuthAndChanged, (req, res) => {
   const { key, value } = req.body || {};
-  if (!key) return res.status(400).json({ ok: false, error: "Нет ключа" });
+  if (!key || !["tours", "contacts"].includes(key)) {
+    return res.status(400).json({ ok: false, error: "Неизвестный ключ настроек" });
+  }
   db.prepare(
     "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
   ).run(key, JSON.stringify(value));

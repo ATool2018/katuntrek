@@ -152,6 +152,20 @@
   </div>
 </div>
 
+<div id="changePassView" style="display:none;">
+  <div class="login-box">
+    <h1>Смена пароля</h1>
+    <p class="muted small" style="margin-bottom:0.8rem;text-align:center;">Вы вошли с паролем по умолчанию. Задайте новый пароль для продолжения.</p>
+    <div class="login-err" id="changeErr"></div>
+    <form id="changeForm" autocomplete="off">
+      <input id="changeCurrent" name="current" type="password" placeholder="Текущий пароль" autocomplete="current-password" required>
+      <input id="changeNew" name="password" type="password" placeholder="Новый пароль (от 8 символов)" autocomplete="new-password" minlength="8" required>
+      <input id="changeRepeat" name="repeat" type="password" placeholder="Повторите новый пароль" autocomplete="new-password" minlength="8" required>
+      <button class="btn" type="submit">Сменить пароль</button>
+    </form>
+  </div>
+</div>
+
 <div id="appView" style="display:none;">
   <div class="container">
     <header>
@@ -212,6 +226,7 @@
 
   var loginView = document.getElementById("loginView");
   var appView = document.getElementById("appView");
+  var changePassView = document.getElementById("changePassView");
   var adminName = document.getElementById("adminName");
 
   function api(url, opts) {
@@ -249,16 +264,27 @@
   // ── Авторизация ──────────────────────────────────────────────
   function showApp(admin) {
     loginView.style.display = "none";
+    changePassView.style.display = "none";
     appView.style.display = "block";
     adminName.textContent = admin ? admin.username : "";
     loadAll();
     startAutoRefresh();
   }
 
+  function showChangePass() {
+    loginView.style.display = "none";
+    appView.style.display = "none";
+    changePassView.style.display = "block";
+    document.getElementById("changeCurrent").value = "";
+    document.getElementById("changeNew").value = "";
+    document.getElementById("changeRepeat").value = "";
+    document.getElementById("changeErr").style.display = "none";
+  }
+
   function checkAuth() {
     api("/admin/check").then(function (d) {
       if (d.ok && d.admin) showApp(d.admin);
-      else { loginView.style.display = "block"; appView.style.display = "none"; }
+      else { loginView.style.display = "block"; appView.style.display = "none"; changePassView.style.display = "none"; }
     });
   }
 
@@ -274,10 +300,37 @@
         password: document.getElementById("loginPass").value
       })
     }).then(function (d) {
-      if (d.ok) { checkAuth(); }
+      if (d.ok && d.mustChangePassword) { showChangePass(); }
+      else if (d.ok) { checkAuth(); }
       else {
         errBox.style.display = "block";
         errBox.textContent = d.error || "Не удалось войти";
+      }
+    });
+  });
+
+  // Форма смены пароля.
+  document.getElementById("changeForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var errBox = document.getElementById("changeErr");
+    errBox.style.display = "none";
+    var current = document.getElementById("changeCurrent").value;
+    var next = document.getElementById("changeNew").value;
+    var repeat = document.getElementById("changeRepeat").value;
+    if (next !== repeat) {
+      errBox.style.display = "block";
+      errBox.textContent = "Пароли не совпадают";
+      return;
+    }
+    api("/api/admin/password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ current: current, password: next })
+    }).then(function (d) {
+      if (d.ok) { checkAuth(); }
+      else {
+        errBox.style.display = "block";
+        errBox.textContent = d.error || "Не удалось сменить пароль";
       }
     });
   });
@@ -287,6 +340,7 @@
       stopAutoRefresh();
       loginView.style.display = "block";
       appView.style.display = "none";
+      changePassView.style.display = "none";
     });
   });
 
@@ -359,13 +413,18 @@
   }
 
   // ── Загрузка ─────────────────────────────────────────────────
+  function isMustChange(d) {
+    return d && d.mustChangePassword === true;
+  }
   function loadAll() {
     api("/api/admin/bookings").then(function (d) {
+      if (isMustChange(d)) { showChangePass(); return; }
       state.bookings = d || [];
       renderBookings();
       updateNewCounter();
     });
     api("/api/admin/reviews").then(function (d) {
+      if (isMustChange(d)) { showChangePass(); return; }
       state.reviews = d || [];
       renderReviews();
     });
@@ -429,6 +488,7 @@
   // ── Контент (settings) ───────────────────────────────────────
   function loadSettings() {
     api("/api/admin/settings").then(function (s) {
+      if (isMustChange(s)) { showChangePass(); return; }
       var tours = (s && s.tours) || [];
       if (tours[0]) {
         document.querySelector('[data-set="tour-1-title"]').value = tours[0].title || "";
