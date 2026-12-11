@@ -320,6 +320,11 @@
     field.classList.toggle("invalid", invalid);
   }
 
+  function todayISO() {
+    var t = new Date();
+    return t.getFullYear() + "-" + String(t.getMonth() + 1).padStart(2, "0") + "-" + String(t.getDate()).padStart(2, "0");
+  }
+
   function validateBooking() {
     var valid = true;
     var name = form.elements.name;
@@ -327,8 +332,14 @@
     var phone = form.elements.phone;
     var phoneDigits = phone.value.replace(/[^\d+]/g, "");
     if (!/^\+?\d{10,15}$/.test(phoneDigits)) { setFieldState(phone, true); valid = false; } else { setFieldState(phone, false); }
+    var email = form.elements.email;
+    if (email && email.value.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.value.trim())) {
+      setFieldState(email, true); valid = false;
+    } else if (email) { setFieldState(email, false); }
     var date = form.elements.date;
-    if (!date.value) { setFieldState(date, true); valid = false; } else { setFieldState(date, false); }
+    if (!date.value) { setFieldState(date, true); valid = false; }
+    else if (date.value < todayISO()) { setFieldState(date, true); valid = false; }
+    else { setFieldState(date, false); }
     var time = form.elements.time;
     if (!time.value) { setFieldState(time, true); valid = false; } else { setFieldState(time, false); }
     var guests = form.elements.guests;
@@ -337,13 +348,16 @@
   }
 
   if (form) {
-    ["name", "phone", "date", "time", "guests"].forEach(function (n) {
+    ["name", "phone", "email", "date", "time", "guests"].forEach(function (n) {
       var el = form.elements[n];
       if (el) el.addEventListener("input", function () { setFieldState(el, false); });
     });
 
     var dateInput = form.elements.date;
-    if (dateInput) dateInput.addEventListener("change", refreshSlots);
+    if (dateInput) {
+      dateInput.min = todayISO();
+      dateInput.addEventListener("change", refreshSlots);
+    }
 
     form.addEventListener("submit", function (event) {
       event.preventDefault();
@@ -359,6 +373,7 @@
       var payload = {
         name: form.elements.name.value.trim(),
         phone: form.elements.phone.value.trim(),
+        email: form.elements.email ? form.elements.email.value.trim() : "",
         date: form.elements.date.value,
         time: form.elements.time.value,
         tour: tour,
@@ -379,7 +394,7 @@
         .then(function (data) {
           statusBox.className = "form-status ok";
           if (data && data.ok) {
-            statusBox.innerHTML = "Спасибо, " + escapeHtml(payload.name) + "! Заявка отправлена. Мы свяжемся с вами для подтверждения.";
+            statusBox.innerHTML = "Спасибо, " + escapeHtml(payload.name) + "! Заявка отправлена." + (payload.email ? " Подтверждение выслано на " + escapeHtml(payload.email) + "." : " Мы свяжемся с вами для подтверждения.");
             form.reset();
             refreshSlots();
             loadBusy();

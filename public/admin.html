@@ -392,7 +392,7 @@
       actions += '<button class="btn bad small js-del" data-id="' + b.id + '" data-type="bookings" type="button">Удалить</button>';
       return "<tr>" +
         "<td>" + esc(b.date) + "<br><span class='muted small'>" + esc(b.time) + "</span></td>" +
-        "<td>" + esc(b.name) + (b.phone ? "<br><span class='muted small'>" + esc(b.phone) + "</span>" : "") + "</td>" +
+        "<td>" + esc(b.name) + (b.phone ? "<br><span class='muted small'>" + esc(b.phone) + "</span>" : "") + (b.email ? "<br><span class='muted small'>" + esc(b.email) + "</span>" : "") + "</td>" +
         "<td>" + esc(b.tour || "—") + (b.guests ? "<br><span class='muted small'>" + esc(b.guests) + " чел.</span>" : "") + "</td>" +
         "<td class='small'>" + esc(b.comment || "—") + "</td>" +
         "<td>" + badge(b.status) + "</td>" +

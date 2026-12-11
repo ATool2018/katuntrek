@@ -23,6 +23,7 @@ db.exec(`
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     phone TEXT NOT NULL,
+    email TEXT DEFAULT '',
     date TEXT NOT NULL,
     time TEXT NOT NULL,
     tour TEXT DEFAULT '',
@@ -68,6 +69,16 @@ function verifyPassword(password, stored) {
   return crypto.timingSafeEqual(Buffer.from(hash, "hex"), Buffer.from(test, "hex"));
 }
 
+// Миграции схемы: добавляет недостающие колонки в существующие таблицы.
+function migrateSchema() {
+  const tableCols = (table) => db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+  // bookings.email — для email-подтверждений клиенту.
+  const bc = tableCols("bookings");
+  if (!bc.includes("email")) {
+    db.exec("ALTER TABLE bookings ADD COLUMN email TEXT DEFAULT ''");
+  }
+}
+
 // Первый запуск: создать администратора admin / admin123 (сменить при входе).
 // Админу, созданному с паролем по умолчанию, ставим флаг принудительной смены.
 function ensureAdmin() {
@@ -95,6 +106,7 @@ function ensureAdmin() {
   }
 }
 ensureAdmin();
+migrateSchema();
 
 // Стартовые данные: тарифы и контакты (если пусто).
 function seedContent() {

@@ -3,6 +3,7 @@ const session = require("express-session");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { db, hashPassword, verifyPassword, SessionStore } = require("./db");
+const { sendBookingConfirmation } = require("./mailer");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -44,6 +45,15 @@ function isTime(value) {
 }
 function isPhone(value) {
   return /^\+?\d{10,15}$/.test(value.replace(/[\s()-]/g, ""));
+}
+function isEmail(value) {
+  return typeof value === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(value.trim());
+}
+// Начало текущего дня в UTC+0 (для сравнения дат брони). Серверная дата;
+// бронь на сегодня и позже допустима.
+function todayISO() {
+  const t = new Date();
+  return t.getFullYear() + "-" + String(t.getMonth() + 1).padStart(2, "0") + "-" + String(t.getDate()).padStart(2, "0");
 }
 function isPositiveInt(value, max) {
   const n = Number(value);
@@ -132,6 +142,7 @@ app.get("/api/slots", (req, res) => {
 app.post("/api/bookings", rateLimit({ windowMs: 60000, max: 10 }), (req, res) => {
   const name = cleanString(req.body && req.body.name, 100);
   const phone = cleanString(req.body && req.body.phone, 30);
+  const email = cleanString(req.body && req.body.email, 100);
   const date = cleanString(req.body && req.body.date, 10);
   const time = cleanString(req.body && req.body.time, 5);
   const tour = cleanString(req.body && req.body.tour, 100);
@@ -143,7 +154,9 @@ app.post("/api/bookings", rateLimit({ windowMs: 60000, max: 10 }), (req, res) =>
   if (!name) return res.status(400).json({ ok: false, error: "Укажите имя" });
   if (!isPhone(phone)) return res.status(400).json({ ok: false, error: "Укажите корректный телефон" });
   if (!date || !isDate(date)) return res.status(400).json({ ok: false, error: "Укажите корректную дату" });
+  if (date < todayISO()) return res.status(400).json({ ok: false, error: "Дата не может быть раньше сегодняшнего дня" });
   if (!time || !isTime(time)) return res.status(400).json({ ok: false, error: "Укажите корректное время" });
+  if (email && !isEmail(email)) return res.status(400).json({ ok: false, error: "Укажите корректный email" });
 
   const slot = date + "|" + time;
   const busy = db
@@ -153,9 +166,14 @@ app.post("/api/bookings", rateLimit({ windowMs: 60000, max: 10 }), (req, res) =>
     return res.status(409).json({ ok: false, error: "Этот слот уже занят" });
   }
   const info = db
-    .prepare("INSERT INTO bookings (name, phone, date, time, tour, guests, comment) VALUES (?,?,?,?,?,?,?)")
-    .run(name, phone, date, time, tour, guests, comment);
-  console.log(`Новая бронь #${info.lastInsertRowid}: ${date} ${time} — ${name}`);
+    .prepare("INSERT INTO bookings (name, phone, email, date, time, tour, guests, comment) VALUES (?,?,?,?,?,?,?,?)")
+    .run(name, phone, email, date, time, tour, guests, comment);
+  console.log(`Новая бронь #${info.lastInsertRowid}: ${date} ${time} — ${name}${email ? " (" + email + ")" : ""}`);
+  // Email-подтверждение клиенту (если указан и настроено отправка).
+  if (email) {
+    sendBookingConfirmation({ id: Number(info.lastInsertRowid), name, email, phone, date, time, tour, guests })
+      .catch((err) => console.error("Ошибка отправки подтверждения:", err.message || err));
+  }
   res.json({ ok: true, id: Number(info.lastInsertRowid) });
 });
 
