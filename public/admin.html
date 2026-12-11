@@ -338,6 +338,7 @@
     appView.style.display = "block";
     adminName.textContent = admin ? admin.username : "";
     loadAll();
+    loadSettings();
     startAutoRefresh();
   }
 
@@ -422,6 +423,9 @@
       t.classList.add("active");
       document.querySelectorAll(".panel").forEach(function (p) { p.style.display = "none"; });
       document.getElementById("tab-" + t.dataset.tab).style.display = "block";
+      // Редакторы контента загружаем при открытии вкладки, а не по таймеру,
+      // чтобы авто-обновление не затирало введённые значения.
+      if (t.dataset.tab === "settings") loadSettings();
     });
   });
 
@@ -498,7 +502,6 @@
       state.reviews = d || [];
       renderReviews();
     });
-    loadSettings();
   }
 
   // Счётчик «новых» заявок на вкладке «Брони».
