@@ -230,9 +230,73 @@
     return div.innerHTML;
   }
 
+  // Применяет ключевые тексты секций (data-i18n="секция.поле") из БД.
+  function applyPageTexts(pageTexts) {
+    if (!pageTexts) return;
+    document.querySelectorAll("[data-i18n]").forEach(function (el) {
+      var key = el.getAttribute("data-i18n");
+      var parts = key.split(".");
+      if (parts.length !== 2) return;
+      var section = pageTexts[parts[0]];
+      if (!section) return;
+      var val = section[parts[1]];
+      if (val == null) return;
+      // Для hero заголовка сохраняем подсвеченное слово Alligator.
+      if (key === "hero.title" && val.indexOf("Alligator") === -1) {
+        val = val + ' <span class="accent-word">Alligator</span>';
+      }
+      el.innerHTML = esc(val);
+    });
+  }
+
+  // Рендер карточек маршрутов (route-grid) из БД.
+  function renderRoutes(routes) {
+    var grid = document.getElementById("routeGrid");
+    if (!grid || !routes) return;
+    grid.innerHTML = "";
+    routes.forEach(function (r) {
+      var card = document.createElement("article");
+      card.className = "route-card reveal";
+      var badge = document.createElement("div");
+      badge.className = "badge";
+      // Поддержка переноса строки в бейдже ("30\nмин").
+      badge.innerHTML = esc(r.badge).replace(/\n/g, "<br>");
+      var body = document.createElement("div");
+      var h = document.createElement("h3");
+      h.textContent = r.title || "";
+      var p = document.createElement("p");
+      p.textContent = r.text || "";
+      body.appendChild(h);
+      body.appendChild(p);
+      card.appendChild(badge);
+      card.appendChild(body);
+      grid.appendChild(card);
+    });
+  }
+
+  // Рендер галереи из БД.
+  function renderGallery(gallery) {
+    var grid = document.getElementById("galleryGrid");
+    if (!grid || !gallery) return;
+    grid.innerHTML = "";
+    gallery.forEach(function (g) {
+      var item = document.createElement("div");
+      item.className = "gallery-item reveal";
+      var img = document.createElement("img");
+      img.src = g.src || "";
+      img.alt = g.alt || "";
+      img.loading = "lazy";
+      item.appendChild(img);
+      grid.appendChild(item);
+    });
+  }
+
   function loadTours() {
     api("/api/site").then(function (data) {
       var tours = (data && data.tours) || [];
+      applyPageTexts(data && data.pageTexts);
+      renderRoutes(data && data.routes);
+      renderGallery(data && data.gallery);
       var grid = document.getElementById("priceGrid");
       var tourSelect = document.getElementById("f-tour");
       if (grid) {

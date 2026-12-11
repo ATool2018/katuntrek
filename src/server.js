@@ -1,6 +1,7 @@
 const express = require("express");
 const session = require("express-session");
 const path = require("node:path");
+const fs = require("node:fs");
 const crypto = require("node:crypto");
 const { db, hashPassword, verifyPassword, SessionStore } = require("./db");
 const { sendBookingConfirmation } = require("./mailer");
@@ -84,7 +85,7 @@ if (!SESSION_SECRET) {
   console.warn("⚠️  Не задан SESSION_SECRET — использую временный секрет. На проде обязательно задайте SESSION_SECRET!");
 }
 
-app.use(express.json({ limit: "200kb" }));
+app.use(express.json({ limit: "6mb" }));
 app.use(express.urlencoded({ extended: true }));
 app.use(
   session({
@@ -123,6 +124,9 @@ app.get("/api/site", (req, res) => {
   res.json({
     tours: settingsOf("tours"),
     contacts: settingsOf("contacts"),
+    pageTexts: settingsOf("pageTexts"),
+    routes: settingsOf("routes"),
+    gallery: settingsOf("gallery"),
     reviews: db
       .prepare("SELECT name, route, message FROM reviews WHERE status = 'published' ORDER BY created_at DESC")
       .all()
@@ -259,6 +263,37 @@ app.get("/api/admin/bookings", requireAuthAndChanged, (req, res) => {
   res.json(db.prepare("SELECT * FROM bookings ORDER BY date DESC, time DESC").all());
 });
 
+// Создать бронь вручную из админки (например, по звонку).
+app.post("/api/admin/bookings", requireAuthAndChanged, (req, res) => {
+  const name = cleanString(req.body && req.body.name, 100);
+  const phone = cleanString(req.body && req.body.phone, 30);
+  const email = cleanString(req.body && req.body.email, 100);
+  const date = cleanString(req.body && req.body.date, 10);
+  const time = cleanString(req.body && req.body.time, 5);
+  const tour = cleanString(req.body && req.body.tour, 100);
+  const comment = cleanString(req.body && req.body.comment, 1000);
+  const guests = isPositiveInt(req.body && req.body.guests, 20) ? Number(req.body.guests) : 1;
+  const status = ["new", "confirmed", "done", "cancelled"].includes(req.body && req.body.status) ? req.body.status : "new";
+
+  if (!name) return res.status(400).json({ ok: false, error: "Укажите имя" });
+  if (!isPhone(phone)) return res.status(400).json({ ok: false, error: "Укажите корректный телефон" });
+  if (!date || !isDate(date)) return res.status(400).json({ ok: false, error: "Укажите корректную дату" });
+  if (date < todayISO()) return res.status(400).json({ ok: false, error: "Дата не может быть раньше сегодняшнего дня" });
+  if (!time || !isTime(time)) return res.status(400).json({ ok: false, error: "Укажите корректное время" });
+  if (email && !isEmail(email)) return res.status(400).json({ ok: false, error: "Укажите корректный email" });
+
+  const busy = db
+    .prepare("SELECT id FROM bookings WHERE date = ? AND time = ? AND status IN ('new','confirmed')")
+    .get(date, time);
+  if (busy) return res.status(409).json({ ok: false, error: "Этот слот уже занят" });
+
+  const info = db
+    .prepare("INSERT INTO bookings (name, phone, email, date, time, tour, guests, comment, status) VALUES (?,?,?,?,?,?,?,?,?)")
+    .run(name, phone, email, date, time, tour, guests, comment, status);
+  console.log(`Бронь #${info.lastInsertRowid} создана из админки: ${date} ${time} — ${name}`);
+  res.json({ ok: true, id: Number(info.lastInsertRowid) });
+});
+
 app.post("/api/admin/bookings/:id/status", requireAuthAndChanged, (req, res) => {
   const { status } = req.body || {};
   if (!["new", "confirmed", "cancelled", "done"].includes(status)) {
@@ -306,7 +341,7 @@ app.get("/api/admin/settings", requireAuthAndChanged, (req, res) => {
 
 app.post("/api/admin/settings", requireAuthAndChanged, (req, res) => {
   const { key, value } = req.body || {};
-  if (!key || !["tours", "contacts"].includes(key)) {
+  if (!key || !["tours", "contacts", "pageTexts", "routes", "gallery"].includes(key)) {
     return res.status(400).json({ ok: false, error: "Неизвестный ключ настроек" });
   }
   db.prepare(
@@ -323,6 +358,31 @@ app.get("/admin", (req, res) => {
 app.get("/admin/check", (req, res) => {
   res.json({ ok: true, admin: !!(req.session && req.session.admin) });
 });
+
+// ── Загрузка фото в галерею ───────────────────────────────────
+// Принимает { dataUrl, alt }. Декодирует base64 и сохраняет файл
+// в public/img/uploaded/, возвращает относительный src. Доступно админу.
+function uploadImage(req, res) {
+  const { dataUrl, alt = "" } = req.body || {};
+  if (!dataUrl || typeof dataUrl !== "string" || dataUrl.indexOf("data:") !== 0) {
+    return res.status(400).json({ ok: false, error: "Некорректное изображение" });
+  }
+  const m = dataUrl.match(/^data:([a-zA-Z0-9/+-]+);base64,(.+)$/s);
+  if (!m) return res.status(400).json({ ok: false, error: "Поддерживаются только base64-изображения" });
+  const extMap = { "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp" };
+  const ext = extMap[m[1]];
+  if (!ext) return res.status(400).json({ ok: false, error: "Формат изображения не поддерживается" });
+  const buf = Buffer.from(m[2], "base64");
+  if (buf.length > 5 * 1024 * 1024) return res.status(400).json({ ok: false, error: "Файл больше 5 МБ" });
+
+  const uploadDir = path.join(__dirname, "..", "public", "img", "uploaded");
+  fs.mkdirSync(uploadDir, { recursive: true });
+  const filename = "img_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8) + "." + ext;
+  fs.writeFileSync(path.join(uploadDir, filename), buf);
+  const src = "img/uploaded/" + filename;
+  res.json({ ok: true, src: src, alt: alt });
+}
+app.post("/api/admin/upload", requireAuthAndChanged, uploadImage);
 
 app.listen(PORT, () => {
   console.log(`KatunTrek запущен: http://localhost:${PORT}`);

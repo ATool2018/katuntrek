@@ -198,6 +198,32 @@
 
     <section id="tab-bookings" class="panel">
       <div class="card">
+        <h3>Добавить бронь вручную</h3>
+        <p class="muted small" style="margin-bottom:0.8rem;">Например, если клиент позвонил и хочет забронировать.</p>
+        <form id="addBookingForm" novalidate>
+          <div class="settings-grid">
+            <div class="field"><label>Имя *</label><input id="ab-name" required></div>
+            <div class="field"><label>Телефон *</label><input id="ab-phone" placeholder="+7..." required></div>
+            <div class="field"><label>Email</label><input id="ab-email" placeholder="you@example.com"></div>
+            <div class="field"><label>Формат / услуга</label><input id="ab-tour" placeholder="Стандарт — 60 минут"></div>
+            <div class="field"><label>Дата *</label><input id="ab-date" type="date" required></div>
+            <div class="field"><label>Время *</label><input id="ab-time" type="time" required></div>
+            <div class="field"><label>Гостей</label><input id="ab-guests" type="number" min="1" max="20" value="1"></div>
+            <div class="field"><label>Статус</label>
+              <select id="ab-status">
+                <option value="new">Новая</option>
+                <option value="confirmed">Подтверждена</option>
+                <option value="done">Выполнена</option>
+                <option value="cancelled">Отменена</option>
+              </select>
+            </div>
+            <div class="field" style="grid-column:1/-1;"><label>Комментарий</label><textarea id="ab-comment"></textarea></div>
+          </div>
+          <div class="save-hint" id="addBookingHint"></div>
+          <button class="btn" type="submit">Добавить бронь</button>
+        </form>
+      </div>
+      <div class="card">
         <h3>Заявки на бронирование</h3>
         <div id="bookingsWrap"></div>
       </div>
@@ -220,6 +246,26 @@
         <button class="btn" id="saveSettingsBtn" type="button">Сохранить тарифы</button>
       </div>
       <div class="card" style="margin-top:1rem;">
+        <h3>Маршруты</h3>
+        <p class="muted small" style="margin-bottom:0.8rem;">Карточки маршрутов на главной странице. Поле «Длительность» — короткая метка (например, «30 мин»).</p>
+        <div id="routesEditor"></div>
+        <button class="btn ghost small" id="addRouteBtn" type="button">+ Добавить маршрут</button>
+        <div class="save-hint" id="routesHint"></div>
+        <button class="btn" id="saveRoutesBtn" type="button">Сохранить маршруты</button>
+      </div>
+      <div class="card" style="margin-top:1rem;">
+        <h3>Галерея</h3>
+        <p class="muted small" style="margin-bottom:0.8rem;">Фотографии на главной странице. Добавьте изображение — оно появится в галерее после сохранения.</p>
+        <div id="galleryEditor"></div>
+        <div class="field" style="max-width:380px;margin-top:0.6rem;">
+          <label>Добавить фото</label>
+          <input id="galleryFileInput" type="file" accept="image/*">
+          <input id="galleryAltInput" placeholder="Подпись к фото" style="margin-top:0.4rem;">
+        </div>
+        <button class="btn ghost small" id="addGalleryBtn" type="button">Загрузить фото</button>
+        <div class="save-hint" id="galleryHint"></div>
+      </div>
+      <div class="card" style="margin-top:1rem;">
         <h3>Контакты</h3>
         <div class="settings-grid">
           <div class="field">
@@ -231,6 +277,14 @@
             <input id="set-phone-href">
           </div>
         </div>
+      </div>
+
+      <div class="card" style="margin-top:1rem;">
+        <h3>Тексты секций</h3>
+        <p class="muted small" style="margin-bottom:0.8rem;">Заголовки и вводные абзацы разделов. Оставьте поле пустым — текст секции останется как на сайте.</p>
+        <div id="pageTextsEditor" class="settings-grid"></div>
+        <div class="save-hint" id="pageTextsHint"></div>
+        <button class="btn" id="savePageTextsBtn" type="button">Сохранить тексты</button>
       </div>
     </section>
   </div>
@@ -539,11 +593,89 @@
       if (isMustChange(s)) { showChangePass(); return; }
       toursCache = Array.isArray(s.tours) ? s.tours : [];
       contactsCache = s.contacts || {};
+      routesCache = Array.isArray(s.routes) ? s.routes : [];
+      galleryCache = Array.isArray(s.gallery) ? s.gallery : [];
       renderToursEditor();
+      renderRoutesEditor();
+      renderGalleryEditor();
       document.getElementById("set-phone-display").value = contactsCache.phoneDisplay || "";
       document.getElementById("set-phone-href").value = contactsCache.phoneHref || "";
+      renderPageTextsEditor((s.pageTexts || {}));
     });
   }
+
+  // Поля секций сайта: kicker / title / intro.
+  var PAGE_TEXT_FIELDS = [
+    { sec: "hero", field: "title", label: "Главный экран — заголовок" },
+    { sec: "about", field: "kicker", label: "«О нас» — подзаголовок" },
+    { sec: "about", field: "title", label: "«О нас» — заголовок" },
+    { sec: "about", field: "intro", label: "«О нас» — текст" },
+    { sec: "routes", field: "kicker", label: "«Маршруты» — подзаголовок" },
+    { sec: "routes", field: "title", label: "«Маршруты» — заголовок" },
+    { sec: "routes", field: "intro", label: "«Маршруты» — текст" },
+    { sec: "prices", field: "kicker", label: "«Цены» — подзаголовок" },
+    { sec: "prices", field: "title", label: "«Цены» — заголовок" },
+    { sec: "prices", field: "intro", label: "«Цены» — текст" },
+    { sec: "gallery", field: "kicker", label: "«Фото» — подзаголовок" },
+    { sec: "gallery", field: "title", label: "«Фото» — заголовок" },
+    { sec: "gallery", field: "intro", label: "«Фото» — текст" },
+    { sec: "safety", field: "kicker", label: "«Безопасность» — подзаголовок" },
+    { sec: "safety", field: "title", label: "«Безопасность» — заголовок" },
+    { sec: "safety", field: "intro", label: "«Безопасность» — текст" },
+    { sec: "bring", field: "kicker", label: "«Что взять» — подзаголовок" },
+    { sec: "bring", field: "title", label: "«Что взять» — заголовок" },
+    { sec: "bring", field: "intro", label: "«Что взять» — текст" },
+    { sec: "howItGoes", field: "kicker", label: "«Как проходит» — подзаголовок" },
+    { sec: "howItGoes", field: "title", label: "«Как проходит» — заголовок" },
+    { sec: "howItGoes", field: "intro", label: "«Как проходит» — текст" },
+    { sec: "getThere", field: "kicker", label: "«Как добраться» — подзаголовок" },
+    { sec: "getThere", field: "title", label: "«Как добраться» — заголовок" },
+    { sec: "getThere", field: "intro", label: "«Как добраться» — текст" },
+    { sec: "faq", field: "kicker", label: "«FAQ» — подзаголовок" },
+    { sec: "faq", field: "title", label: "«FAQ» — заголовок" },
+    { sec: "reviews", field: "kicker", label: "«Отзывы» — подзаголовок" },
+    { sec: "reviews", field: "title", label: "«Отзывы» — заголовок" },
+    { sec: "reviews", field: "intro", label: "«Отзывы» — текст" },
+    { sec: "contacts", field: "kicker", label: "«Контакты» — подзаголовок" },
+    { sec: "contacts", field: "title", label: "«Контакты» — заголовок" },
+    { sec: "contacts", field: "intro", label: "«Контакты» — текст" }
+  ];
+
+  function renderPageTextsEditor(pageTexts) {
+    var wrap = document.getElementById("pageTextsEditor");
+    if (!wrap) return;
+    var html = "";
+    PAGE_TEXT_FIELDS.forEach(function (f) {
+      var sec = pageTexts[f.sec] || {};
+      var val = sec[f.field] != null ? sec[f.field] : "";
+      var isIntro = f.field === "intro";
+      html += '<div class="field" style="grid-column:1/-1;">' +
+        "<label>" + esc(f.label) + "</label>" +
+        (isIntro
+          ? '<textarea class="js-pt" data-sec="' + f.sec + '" data-field="' + f.field + '">' + esc(val) + "</textarea>"
+          : '<input class="js-pt" data-sec="' + f.sec + '" data-field="' + f.field + '" value="' + esc(val) + '">') +
+        "</div>";
+    });
+    wrap.innerHTML = html;
+  }
+
+  document.getElementById("savePageTextsBtn").addEventListener("click", function () {
+    var out = {};
+    document.querySelectorAll("#pageTextsEditor .js-pt").forEach(function (el) {
+      var sec = el.getAttribute("data-sec");
+      var field = el.getAttribute("data-field");
+      var val = el.value.trim();
+      if (!out[sec]) out[sec] = {};
+      out[sec][field] = val;
+    });
+    api("/api/admin/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key: "pageTexts", value: out })
+    }).then(function (d) {
+      document.getElementById("pageTextsHint").textContent = d.ok ? "Тексты сохранены" : "Ошибка сохранения";
+    });
+  });
 
   // Добавить пустой тариф.
   document.getElementById("addTourBtn").addEventListener("click", function () {
@@ -593,6 +725,181 @@
       document.getElementById("settingsHint").textContent = results.every(function (d) { return d && d.ok; }) ? "Сохранено" : "Ошибка";
     });
   });
+
+  // ── Маршруты ─────────────────────────────────────────────────
+  var routesCache = [];
+
+  function routeRowHTML(r, idx) {
+    return '<div class="tour-edit" data-idx="' + idx + '">' +
+      '<div class="tour-edit-head">' +
+        '<span class="muted">Маршрут ' + (idx + 1) + '</span>' +
+        '<button class="btn bad small js-del-route" type="button">Удалить</button>' +
+      "</div>" +
+      '<div class="settings-grid">' +
+        '<div class="field"><label>Название</label><input class="js-r-title" value="' + esc(r.title || "") + '"></div>' +
+        '<div class="field"><label>Длительность (метка)</label><input class="js-r-badge" value="' + esc(r.badge || "") + '"></div>' +
+        '<div class="field" style="grid-column:1/-1;"><label>Описание</label><textarea class="js-r-text" style="min-height:60px;">' + esc(r.text || "") + "</textarea></div>" +
+      "</div>" +
+    "</div>";
+  }
+
+  function renderRoutesEditor() {
+    var wrap = document.getElementById("routesEditor");
+    if (!wrap) return;
+    wrap.innerHTML = routesCache.length ? "" : '<div class="empty">Пока нет маршрутов</div>';
+    routesCache.forEach(function (r, i) { wrap.insertAdjacentHTML("beforeend", routeRowHTML(r, i)); });
+  }
+
+  document.getElementById("addRouteBtn").addEventListener("click", function () {
+    routesCache.push({ id: "route-" + Date.now(), badge: "", title: "", text: "" });
+    renderRoutesEditor();
+  });
+
+  document.getElementById("routesEditor").addEventListener("click", function (e) {
+    if (e.target.classList.contains("js-del-route")) {
+      var row = e.target.closest(".tour-edit");
+      if (row) {
+        var idx = Number(row.getAttribute("data-idx"));
+        if (idx >= 0 && idx < routesCache.length) routesCache.splice(idx, 1);
+        renderRoutesEditor();
+      }
+    }
+  });
+
+  document.getElementById("saveRoutesBtn").addEventListener("click", function () {
+    var rows = document.querySelectorAll("#routesEditor .tour-edit");
+    var routes = [];
+    rows.forEach(function (row) {
+      var idx = Number(row.getAttribute("data-idx"));
+      var base = routesCache[idx] || {};
+      routes.push({
+        id: base.id || ("route-" + Date.now()),
+        title: row.querySelector(".js-r-title").value.trim(),
+        badge: row.querySelector(".js-r-badge").value.trim(),
+        text: row.querySelector(".js-r-text").value.trim()
+      });
+    });
+    api("/api/admin/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: "routes", value: routes }) })
+      .then(function (d) { document.getElementById("routesHint").textContent = d.ok ? "Маршруты сохранены" : "Ошибка"; });
+  });
+
+  // ── Создание брони вручную ───────────────────────────────────
+  document.getElementById("addBookingForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var hint = document.getElementById("addBookingHint");
+    hint.textContent = "";
+    var payload = {
+      name: document.getElementById("ab-name").value.trim(),
+      phone: document.getElementById("ab-phone").value.trim(),
+      email: document.getElementById("ab-email").value.trim(),
+      tour: document.getElementById("ab-tour").value.trim(),
+      date: document.getElementById("ab-date").value,
+      time: document.getElementById("ab-time").value,
+      guests: Number(document.getElementById("ab-guests").value) || 1,
+      status: document.getElementById("ab-status").value,
+      comment: document.getElementById("ab-comment").value.trim()
+    };
+    api("/api/admin/bookings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })
+      .then(function (d) {
+        if (d && d.ok) {
+          hint.textContent = "Бронь #" + d.id + " добавлена";
+          e.target.reset();
+          loadAll();
+        } else {
+          hint.textContent = (d && d.error) || "Ошибка";
+        }
+        hint.style.color = (d && d.ok) ? "var(--ok)" : "var(--bad)";
+      });
+  });
+
+  // ── Галерея ─────────────────────────────────────────────────
+  var galleryCache = [];
+
+  function renderGalleryEditor() {
+    var wrap = document.getElementById("galleryEditor");
+    if (!wrap) return;
+    wrap.innerHTML = galleryCache.length ? "" : '<div class="empty">Фото пока нет</div>';
+    galleryCache.forEach(function (g, i) {
+      var row = document.createElement("div");
+      row.className = "tour-edit";
+      row.setAttribute("data-idx", i);
+      row.style.display = "flex";
+      row.style.gap = "0.8rem";
+      row.style.alignItems = "center";
+      row.style.justifyContent = "space-between";
+      var preview = document.createElement("img");
+      preview.src = g.src || "";
+      preview.alt = g.alt || "";
+      preview.style.width = "90px";
+      preview.style.height = "68px";
+      preview.style.objectFit = "cover";
+      preview.style.borderRadius = "8px";
+      var altEl = document.createElement("input");
+      altEl.value = g.alt || "";
+      altEl.className = "js-g-alt";
+      altEl.placeholder = "Подпись";
+      altEl.style.flex = "1";
+      var del = document.createElement("button");
+      del.textContent = "Удалить";
+      del.className = "btn bad small js-del-gallery";
+      row.appendChild(preview);
+      row.appendChild(altEl);
+      row.appendChild(del);
+      wrap.appendChild(row);
+    });
+  }
+
+  function readFileAsDataURL(file) {
+    return new Promise(function (resolve, reject) {
+      var r = new FileReader();
+      r.onload = function () { resolve(r.result); };
+      r.onerror = reject;
+      r.readAsDataURL(file);
+    });
+  }
+
+  document.getElementById("addGalleryBtn").addEventListener("click", function () {
+    var input = document.getElementById("galleryFileInput");
+    var altInput = document.getElementById("galleryAltInput");
+    var file = input && input.files && input.files[0];
+    if (!file) { document.getElementById("galleryHint").textContent = "Сначала выберите файл"; return; }
+    readFileAsDataURL(file).then(function (dataUrl) {
+      return api("/api/admin/upload", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dataUrl: dataUrl, alt: altInput ? altInput.value.trim() : "" }) });
+    }).then(function (d) {
+      if (d && d.ok) {
+        galleryCache.push({ src: d.src, alt: d.alt || "" });
+        renderGalleryEditor();
+        saveGallery();
+        if (input) input.value = "";
+        if (altInput) altInput.value = "";
+      } else {
+        document.getElementById("galleryHint").textContent = (d && d.error) || "Ошибка загрузки";
+      }
+    });
+  });
+
+  document.getElementById("galleryEditor").addEventListener("click", function (e) {
+    if (e.target.classList.contains("js-del-gallery")) {
+      var row = e.target.closest(".tour-edit");
+      if (row) {
+        var idx = Number(row.getAttribute("data-idx"));
+        if (idx >= 0 && idx < galleryCache.length) galleryCache.splice(idx, 1);
+        renderGalleryEditor();
+        saveGallery();
+      }
+    }
+  });
+
+  function saveGallery() {
+    // Учитываем изменённые подписи.
+    document.querySelectorAll("#galleryEditor .tour-edit").forEach(function (row) {
+      var idx = Number(row.getAttribute("data-idx"));
+      var alt = row.querySelector(".js-g-alt").value.trim();
+      if (galleryCache[idx]) galleryCache[idx].alt = alt;
+    });
+    api("/api/admin/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: "gallery", value: galleryCache }) })
+      .then(function (d) { document.getElementById("galleryHint").textContent = d.ok ? "Галерея сохранена" : "Ошибка"; });
+  }
 
   checkAuth();
 })();
